@@ -1,0 +1,421 @@
+# defender_responsive.py
+from kivy.app import App
+from kivy.uix.widget import Widget
+from kivy.graphics import Rectangle, Ellipse, Color
+from kivy.core.window import Window
+from kivy.clock import Clock
+from kivy.uix.relativelayout import RelativeLayout
+from kivy.uix.button import Button
+from kivy.core.audio import SoundLoader
+import random
+import os
+
+# Optional: remove or change for testing different window sizes on desktop
+Window.size = (800, 480)
+
+TOP_LINE_Y = 430
+CENTER_LINE_Y = 200
+MARGIN = 5
+
+# --------------------------- Star (twinkle) classes ---------------------------
+
+class Star(Widget):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        # size as small pixels but will appear fine on mobile due to scaling of display
+        w = random.randint(2, 4)
+        h = w
+        self.size = (w, h)
+        self.pos = (random.randint(0, Window.width),
+                    random.randint(CENTER_LINE_Y + 5, TOP_LINE_Y - 5))
+        # alpha and speed for smooth twinkle
+        self.alpha = random.uniform(0.2, 1.0)
+        self.twinkle_speed = random.uniform(0.004, 0.02)
+        with self.canvas:
+            self.color = Color(1, 1, 1, self.alpha)
+            self.ellipse = Ellipse(pos=self.pos, size=self.size)
+
+    def update(self, dt):
+        self.alpha += self.twinkle_speed
+        if self.alpha >= 1.0:
+            self.alpha = 1.0
+            self.twinkle_speed *= -1
+        elif self.alpha <= 0.1:
+            self.alpha = 0.1
+            self.twinkle_speed *= -1
+        # update drawn alpha
+        self.color.a = self.alpha
+
+
+class StarField(Widget):
+    def __init__(self, num_stars=60, **kwargs):
+        super().__init__(**kwargs)
+        self.stars = []
+        for _ in range(num_stars):
+            star = Star()
+            self.stars.append(star)
+            # add star widget (their canvas is separate so safe to animate)
+            self.add_widget(star)
+        # smooth twinkle update
+        Clock.schedule_interval(self.update_stars, 0.05)
+
+    def update_stars(self, dt):
+        for star in self.stars:
+            star.update(dt)
+
+# --------------------------- Game entities ---------------------------
+
+class Player(Widget):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.size = (50, 50)
+        # center between center_line and top_line
+        self.pos = (50, (CENTER_LINE_Y + TOP_LINE_Y) / 2)
+        self.velocity_x = 0
+        self.velocity_y = 0
+
+        with self.canvas:
+            # boundary lines (you can hide by changing color alpha)
+            Color(1, 1, 0, 0.9)
+            self.top_line = Rectangle(pos=(0, TOP_LINE_Y), size=(Window.width, 1))
+            self.bottom_line = Rectangle(pos=(0, 5), size=(Window.width, 1))
+            self.center_line = Rectangle(pos=(0, CENTER_LINE_Y), size=(Window.width, 1))
+
+            # player sprite
+            Color(1, 1, 1, 1)
+            self.img = Rectangle(source='defender/images/self2.png', pos=self.pos, size=self.size)
+
+    def update(self):
+        new_x = self.pos[0] + self.velocity_x
+        new_y = self.pos[1] + self.velocity_y
+
+        # vertical limits
+        max_y = TOP_LINE_Y - self.size[1] - MARGIN
+        min_y = CENTER_LINE_Y + MARGIN
+        new_y = max(min(new_y, max_y), min_y)
+
+        # horizontal limits
+        if new_x < 0:
+            new_x = 0
+        elif new_x + self.size[0] > Window.width:
+            new_x = Window.width - self.size[0]
+
+        self.pos = (new_x, new_y)
+        self.img.pos = self.pos
+
+    def stop(self):
+        self.velocity_x = 0
+        self.velocity_y = 0
+
+
+class Bullet(Widget):
+    def __init__(self, x, y):
+        super().__init__()
+        self.size = (12, 12)
+        self.pos = (x, y)
+        with self.canvas:
+            Color(1, 1, 1)
+            self.img = Rectangle(source='defender/images/bullet.png', pos=self.pos, size=self.size)
+
+    def update(self):
+        self.pos = (self.pos[0] + 10, self.pos[1])
+        self.img.pos = self.pos
+
+
+class Enemy(Widget):
+    def __init__(self, x, y):
+        super().__init__()
+        self.size = (30, 30)
+        self.pos = (x, y)
+        with self.canvas:
+            Color(1, 1, 1)
+            self.img = Rectangle(source='defender/images/enemy.png', pos=self.pos, size=self.size)
+
+    def update(self):
+        self.pos = (self.pos[0] - 4, self.pos[1])
+        self.img.pos = self.pos
+
+# --------------------------- Main Game ---------------------------
+
+class Game(RelativeLayout):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+        # add star background first so it's behind everything
+        self.star_field = StarField(num_stars=60)
+        self.add_widget(self.star_field)
+
+        # player & gameplay lists
+        self.player = Player()
+        self.add_widget(self.player)
+        self.bullets = []
+        self.enemies = []
+        self.movement_event = None
+
+        # sounds
+        self.fire_sound = SoundLoader.load('defender/sounds/bulletsound1.mp3')
+
+        # load background music (user asset)
+        self.bg_music_path = os.path.join('defender', 'sounds', 'bgmusic.mp3')
+        self.bg_music = SoundLoader.load(self.bg_music_path)
+        self.music_pos = 0.0  # store position to resume if supported
+        if self.bg_music:
+            try:
+                self.bg_music.loop = True
+                self.bg_music.play()
+                # some backends support get_pos — use if available
+                try:
+                    self.music_pos = self.bg_music.get_pos() or 0.0
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        self.is_muted = False
+
+        # create responsive controls & audio toggle
+        self.create_controls()
+
+        # main loops
+        Clock.schedule_interval(self.update, 1.0 / 60.0)
+        Clock.schedule_interval(self.spawn_enemy, 1.5)
+
+        # handle window resize to keep any absolute graphics (like top_line rectangles) in sync
+        Window.bind(on_resize=self.on_window_resize)
+
+    def on_window_resize(self, instance, width, height):
+        # update top/center/bottom lines (they were drawn in Player.canvas; easiest is to redraw Player canvas shapes)
+        # For simplicity, update rectangles' sizes and positions if they exist
+        try:
+            self.player.top_line.size = (width, 1)
+            self.player.center_line.size = (width, 1)
+            self.player.bottom_line.size = (width, 1)
+        except Exception:
+            pass
+        # reposition audio button if using pos_hint it's automatic, but if using size_hint none needed
+
+    # ---------------- Controls (responsive) ----------------
+    def create_controls(self):
+        # Use size_hint & pos_hint for responsive layout
+        # Movement d-pad area (left bottom)
+        dpad_w = 0.14  # fraction of width
+        dpad_h = 0.16  # fraction of height
+        small_btn_hint = (0.10, 0.08)   # width%, height% for direction buttons
+        fire_btn_hint = (0.14, 0.10)    # fire button slightly larger
+
+        # UP
+        self.up_btn = Button(text="UP",
+                             size_hint=small_btn_hint,
+                             pos_hint={'x': 0.17, 'y': 0.27},
+                             font_size='14sp',
+                             background_color=(0, 1, 0, 0.9))
+        # DOWN
+        self.down_btn = Button(text="DOWN",
+                               size_hint=small_btn_hint,
+                            #    pos_hint={'x': 0.17, 'y': (0.099 + 0.110) / 2},
+                               pos_hint={'x': 0.17, 'y': 0.07},
+                               font_size='14sp',
+                               background_color=(0, 1, 0, 0.9))
+        # LEFT
+        self.left_btn = Button(text="LEFT",
+                               size_hint=small_btn_hint,
+                               pos_hint={'x': 0.10, 'y': 0.17},
+                               font_size='14sp',
+                               background_color=(0, 1, 0, 0.9))
+        # RIGHT
+        self.right_btn = Button(text="RIGHT",
+                                size_hint=small_btn_hint,
+                                pos_hint={'x': 0.24, 'y': 0.17},
+                                font_size='14sp',
+                                background_color=(0, 1, 0, 0.9))
+        # FIRE
+        self.fire_btn = Button(text="FIRE",
+                               size_hint=fire_btn_hint,
+                               pos_hint={'x': 0.78, 'y': 0.12},
+                               font_size='16sp',
+                               background_color=(1, 0, 0, 0.95))
+
+        # Bindings (press = start move, release = stop)
+        # Buttons send themselves as instance; stop_move expects instance.
+        self.up_btn.bind(on_press=self.move_up, on_release=self.stop_move)
+        self.down_btn.bind(on_press=self.move_down, on_release=self.stop_move)
+        self.left_btn.bind(on_press=self.move_left, on_release=self.stop_move)
+        self.right_btn.bind(on_press=self.move_right, on_release=self.stop_move)
+        self.fire_btn.bind(on_press=self.fire_bullet)
+
+        # Add to layout (they will appear above player because added after)
+        self.add_widget(self.up_btn)
+        self.add_widget(self.down_btn)
+        self.add_widget(self.left_btn)
+        self.add_widget(self.right_btn)
+        self.add_widget(self.fire_btn)
+
+        # Audio toggle icon above the top_line (pos_hint uses fraction of height)
+        top_line_frac = TOP_LINE_Y / float(Window.height)
+        # try icon images; provide fallback to text if missing
+        sound_on = 'defender/images/sound_on.png'
+        sound_off = 'defender/images/sound_off.png'
+        has_icons = os.path.exists(sound_on) and os.path.exists(sound_off)
+
+        if has_icons:
+            self.audio_btn = Button(size_hint=(0.08, 0.08),
+                                   pos_hint={'x': 0.02, 'y': top_line_frac + 0.01},
+                                   background_normal=sound_on,
+                                   background_down=sound_on)
+        else:
+            # fallback text button
+            self.audio_btn = Button(text='🔊',
+                                   size_hint=(0.10, 0.07),
+                                   pos_hint={'x': 0.02, 'y': top_line_frac + 0.01},
+                                   font_size='18sp')
+
+        self.audio_btn.bind(on_release=self.toggle_audio)
+        self.add_widget(self.audio_btn)
+
+    # ---------------- Audio toggle logic (mute/unmute with resume attempt) ----------------
+    def toggle_audio(self, instance):
+        # toggle state
+        if not self.is_muted:
+            # mute: try to store position and stop
+            try:
+                if self.bg_music:
+                    # store position if supported
+                    try:
+                        pos = self.bg_music.get_pos()
+                        if pos is not None:
+                            self.music_pos = pos
+                    except Exception:
+                        # some providers don't support get_pos
+                        self.music_pos = 0.0
+                    self.bg_music.stop()
+            except Exception:
+                pass
+            self.is_muted = True
+            # update icon if available
+            off_icon = 'defender/images/sound_off.png'
+            if os.path.exists(off_icon):
+                try:
+                    self.audio_btn.background_normal = off_icon
+                    self.audio_btn.background_down = off_icon
+                except Exception:
+                    self.audio_btn.text = '🔇'
+            else:
+                self.audio_btn.text = '🔇'
+        else:
+            # unmute: resume from stored pos if possible, else play
+            try:
+                if self.bg_music:
+                    try:
+                        # some backends allow play() then seek()
+                        self.bg_music.play()
+                        try:
+                            self.bg_music.seek(self.music_pos)
+                        except Exception:
+                            # maybe backend doesn't support seek, ignore
+                            pass
+                    except Exception:
+                        # fallback: try play only
+                        try:
+                            self.bg_music.play()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            self.is_muted = False
+            on_icon = 'defender/images/sound_on.png'
+            if os.path.exists(on_icon):
+                try:
+                    self.audio_btn.background_normal = on_icon
+                    self.audio_btn.background_down = on_icon
+                except Exception:
+                    self.audio_btn.text = '🔊'
+            else:
+                self.audio_btn.text = '🔊'
+
+    # ---------------- Movement handlers ----------------
+    def move_up(self, instance):
+        self.player.velocity_y = 5
+
+    def move_down(self, instance):
+        self.player.velocity_y = -5
+
+    def move_left(self, instance):
+        self.player.velocity_x = -5
+
+    def move_right(self, instance):
+        self.player.velocity_x = 5
+
+    def stop_move(self, instance):
+        self.player.stop()
+
+    # ---------------- Bullet / enemy ----------------
+    def fire_bullet(self, *args):
+        bullet = Bullet(self.player.pos[0] + 60, self.player.pos[1] + 18)
+        self.bullets.append(bullet)
+        self.add_widget(bullet)
+        if self.fire_sound:
+            try:
+                self.fire_sound.play()
+            except Exception:
+                pass
+
+    def spawn_enemy(self, dt):
+        y = random.randint(CENTER_LINE_Y + MARGIN, TOP_LINE_Y - 30 - MARGIN)
+        enemy = Enemy(Window.width, y)
+        self.enemies.append(enemy)
+        self.add_widget(enemy)
+
+    # ---------------- Game loop ----------------
+    def update(self, dt):
+        # update player
+        self.player.update()
+
+        # bullets
+        for bullet in list(self.bullets):
+            bullet.update()
+            if bullet.pos[0] > Window.width + 50:
+                try:
+                    self.bullets.remove(bullet)
+                    self.remove_widget(bullet)
+                except Exception:
+                    pass
+
+        # enemies
+        for enemy in list(self.enemies):
+            enemy.update()
+            if enemy.pos[0] + enemy.size[0] < -50:
+                try:
+                    self.enemies.remove(enemy)
+                    self.remove_widget(enemy)
+                except Exception:
+                    pass
+
+        # collisions
+        for bullet in list(self.bullets):
+            for enemy in list(self.enemies):
+                if self.check_collision(bullet, enemy):
+                    try:
+                        self.bullets.remove(bullet)
+                        self.enemies.remove(enemy)
+                        self.remove_widget(bullet)
+                        self.remove_widget(enemy)
+                    except Exception:
+                        pass
+                    break
+
+    def check_collision(self, widget1, widget2):
+        x1, y1 = widget1.pos
+        w1, h1 = widget1.size
+        x2, y2 = widget2.pos
+        w2, h2 = widget2.size
+        return (x1 < x2 + w2 and x1 + w1 > x2 and y1 < y2 + h2 and y1 + h1 > y2)
+
+# --------------------------- App ---------------------------
+
+class DefenderApp(App):
+    def build(self):
+        game = Game()
+        return game
+
+
+if __name__ == '__main__':
+    DefenderApp().run()

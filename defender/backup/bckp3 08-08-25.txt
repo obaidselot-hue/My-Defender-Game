@@ -1,0 +1,266 @@
+from kivy.app import App
+from kivy.uix.widget import Widget
+from kivy.graphics import Rectangle, Color
+from kivy.core.window import Window
+from kivy.clock import Clock
+from kivy.uix.relativelayout import RelativeLayout
+from kivy.uix.button import Button
+from kivy.core.audio import SoundLoader
+import random
+
+Window.size = (800, 480)
+
+TOP_LINE_Y = 430
+CENTER_LINE_Y = 200
+MARGIN = 5
+
+########## Player Class ##########
+
+class Player(Widget):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.size = (50, 50)
+        self.pos = (50, (CENTER_LINE_Y + TOP_LINE_Y) // 10)
+        self.velocity_x = 0
+        self.velocity_y = 0
+
+        with self.canvas:
+            Color(1, 1, 0)
+            self.top_line = Rectangle(pos=(0, TOP_LINE_Y), size=(Window.width, 1))
+            self.bottom_line = Rectangle(pos=(0, 5), size=(Window.width, 1))
+            self.center_line = Rectangle(pos=(0, CENTER_LINE_Y), size=(Window.width, 1))
+
+            Color(1, 1, 1)
+            self.img = Rectangle(source='defender/images/self2.png', pos=self.pos, size=self.size)
+
+    def update(self):
+        new_x = self.pos[0] + self.velocity_x
+        new_y = self.pos[1] + self.velocity_y
+
+        # Restrict vertical movement between center_line and top_line
+        max_y = TOP_LINE_Y - self.size[1] - MARGIN
+        min_y = CENTER_LINE_Y + MARGIN
+
+        new_y = max(min(new_y, max_y), min_y)
+
+        # Restrict horizontal movement within screen
+        if new_x < 0:
+            new_x = 0
+        elif new_x + self.size[0] > Window.width:
+            new_x = Window.width - self.size[0]
+
+        self.pos = (new_x, new_y)
+        self.img.pos = self.pos
+
+    def stop(self):
+        self.velocity_x = 0
+        self.velocity_y = 0
+
+########## Bullet Class ##########
+
+class Bullet(Widget):
+    def __init__(self, x, y):
+        super().__init__()
+        self.size = (12, 12)
+        self.pos = (x, y)
+        with self.canvas:
+            Color(1, 1, 1)
+            self.img = Rectangle(source='defender/images/bullet.png', pos=self.pos, size=self.size)
+
+    def update(self):
+        self.pos = (self.pos[0] + 10, self.pos[1])
+        self.img.pos = self.pos
+
+########## Enemy Class ##########
+
+class Enemy(Widget):
+    def __init__(self, x, y):
+        super().__init__()
+        self.size = (30, 30)
+        self.pos = (x, y)
+        with self.canvas:
+            Color(1, 1, 1)
+            self.img = Rectangle(source='defender/images/enemy.png', pos=self.pos, size=self.size)
+
+    def update(self):
+        self.pos = (self.pos[0] - 4, self.pos[1])
+        self.img.pos = self.pos
+
+########## Game Class ##########
+
+class Game(RelativeLayout):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.player = Player()
+        self.add_widget(self.player)
+        self.bullets = []
+        self.enemies = []
+
+        self.movement_event = None
+
+        self.fire_sound = SoundLoader.load('defender/sounds/bulletsound1.mp3')
+
+        
+    ##### BACKGROUND MUSIC FOR GAME #####
+    
+        self.bg_music = SoundLoader.load('defender/sounds/bgmusic.mp3')
+        if self.bg_music:
+            self.bg_music.loop = True
+            self.bg_music.play()
+    
+    ####### BG MUSIC ENDS HERE #########
+
+        self.create_controls()
+
+        Clock.schedule_interval(self.update, 1 / 60)
+        Clock.schedule_interval(self.spawn_enemy, 2)
+
+    def create_controls(self):
+        screen_width, screen_height = Window.size
+
+        # UP BUTTON
+        self.up_btn = Button(text="UP", size_hint=(None, None), size=(50, 35),
+                             pos=(screen_width * 0.17, screen_height * 0.24), font_size=12,
+                             background_color=(0, 1, 0, 1))
+
+        # DOWN BUTTON
+        self.down_btn = Button(text="DOWN", size_hint=(None, None), size=(50, 35),
+                               pos=(screen_width * 0.17, screen_height * 0.099), font_size=13,
+                               background_color=(0, 1, 0, 1))
+
+        # LEFT BUTTON
+        self.left_btn = Button(text="LEFT", size_hint=(None, None), size=(50, 35),
+                               pos=(screen_width * 0.10, screen_height * 0.17), font_size=13,
+                               background_color=(0, 1, 0, 1))
+
+        # RIGHT Button
+        self.right_btn = Button(text="RIGHT", size_hint=(None, None), size=(50, 35),
+                                pos=(screen_width * 0.24, screen_height * 0.17), font_size=13,
+                                background_color=(0, 1, 0, 1))
+
+        # FIRE BUTTON
+        self.fire_btn = Button(text="FIRE", size_hint=(None, None), size=(50, 35),
+                               pos=(screen_width * 0.85, screen_height * 0.18), font_size=15,
+                               background_color=(1, 0, 0, 1))
+
+        # CODE FOR MOBILE TOUCH
+        # self.up_btn.bind(on_touch_down=self.move_up, on_touch_up=self.stop_move)
+        # self.down_btn.bind(on_touch_down=self.move_down, on_touch_up=self.stop_move)
+        # self.left_btn.bind(on_touch_down=self.move_left, on_touch_up=self.stop_move)
+        # self.right_btn.bind(on_touch_down=self.move_right, on_touch_up=self.stop_move)
+        
+        
+        # CODE FOR PC AND LAPTOP 
+        # THE FUNCTION WHICH SHOULD RUN WHEN BUTTON CLICKS        
+        self.up_btn.bind(on_press=self.move_up, on_release=self.stop_move)
+        self.down_btn.bind(on_press=self.move_down, on_release=self.stop_move)
+        self.left_btn.bind(on_press=self.move_left, on_release=self.stop_move)
+        self.right_btn.bind(on_press=self.move_right, on_release=self.stop_move)
+        
+        
+        self.fire_btn.bind(on_press=self.fire_bullet)
+        
+        # TO DISPLAY BUTTON ON SCREEN
+        self.add_widget(self.up_btn)
+        self.add_widget(self.down_btn)
+        self.add_widget(self.left_btn)
+        self.add_widget(self.right_btn)
+        self.add_widget(self.fire_btn)
+
+    # CODE FOR MOBILE TOUCH
+    # def move_up(self, instance, touch):
+    #     if instance.collide_point(*touch.pos):
+    #         self.player.velocity_y = 5
+    
+    # def move_down(self, instance, touch):
+    #     if instance.collide_point(*touch.pos):
+    #         self.player.velocity_y = -5
+
+    # def move_left(self, instance, touch):
+    #     if instance.collide_point(*touch.pos):
+    #         self.player.velocity_x = -5
+
+    # def move_right(self, instance, touch):
+    #     if instance.collide_point(*touch.pos):
+    #         self.player.velocity_x = 5
+
+    # def stop_move(self, instance, touch):
+    #     if instance.collide_point(*touch.pos):
+    #         self.player.stop()
+    
+    
+    # FOR LAPTOPS AND PCS
+    def move_up(self, instance):
+            self.player.velocity_y = 5
+
+    def move_down(self, instance):
+            self.player.velocity_y = -5
+
+    def move_left(self, instance):
+            self.player.velocity_x = -5
+
+    def move_right(self, instance):
+            self.player.velocity_x = 5
+
+ 
+    # FOR LAPTOPS AND PCS
+    def stop_move(self, instance):
+            self.player.stop()
+
+    def fire_bullet(self, *args):
+        bullet = Bullet(self.player.pos[0] + 60, self.player.pos[1] + 18)
+        self.bullets.append(bullet)
+        self.add_widget(bullet)
+
+        if self.fire_sound:
+            self.fire_sound.play()
+
+    def spawn_enemy(self, dt):
+        y = random.randint(CENTER_LINE_Y + MARGIN, TOP_LINE_Y - 30 - MARGIN)
+        enemy = Enemy(Window.width, y)
+        self.enemies.append(enemy)
+        self.add_widget(enemy)
+
+    def update(self, dt):
+        self.player.update()
+
+        # Update bullets
+        for bullet in self.bullets[:]:
+            bullet.update()
+            if bullet.pos[0] > Window.width:
+                self.bullets.remove(bullet)
+                self.remove_widget(bullet)
+
+        # Update enemies
+        for enemy in self.enemies[:]:
+            enemy.update()
+            if enemy.pos[0] + enemy.size[0] < 0:
+                self.enemies.remove(enemy)
+                self.remove_widget(enemy)
+
+        # Bullet-enemy collisions
+        for bullet in self.bullets[:]:
+            for enemy in self.enemies[:]:
+                if self.check_collision(bullet, enemy):
+                    self.bullets.remove(bullet)
+                    self.enemies.remove(enemy)
+                    self.remove_widget(bullet)
+                    self.remove_widget(enemy)
+                    break
+
+    def check_collision(self, widget1, widget2):
+        x1, y1 = widget1.pos
+        w1, h1 = widget1.size
+        x2, y2 = widget2.pos
+        w2, h2 = widget2.size
+
+        return (x1 < x2 + w2 and x1 + w1 > x2 and
+                y1 < y2 + h2 and y1 + h1 > y2)
+
+########## App Class ##########
+
+class DefenderApp(App):
+    def build(self):
+        return Game()
+
+DefenderApp().run()
